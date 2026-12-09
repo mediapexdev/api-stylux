@@ -79,6 +79,7 @@ class IlotPompePistoletController extends Controller
      */
     public function update(Request $request, Ilot $ilot,Pompe $pompe, Pistolet $pistolet)
     {
+        $ancienPrix = $pistolet->prix;
         $res_id=$request->reservoir_id ? $request->reservoir_id : null ;
         $comp_id=$request->compteur_id ? $request->compteur_id : null;
          $pistolet->update([
@@ -89,6 +90,7 @@ class IlotPompePistoletController extends Controller
             'reservoir_id'=>$res_id,
             'compteur_id'=>$comp_id
            ]);
+           $this->historiserPrix($pistolet, $ancienPrix);
            return 1;
     }
 
@@ -102,5 +104,15 @@ class IlotPompePistoletController extends Controller
     {
       $pistolet->delete();
       return 1;
+    }
+
+    // Changement de prix depuis l'ecran Pistolets : enregistre comme nouveau prix a partir d'aujourd'hui
+    private function historiserPrix(\App\Models\Pistolet $pistolet, $ancienPrix)
+    {
+        if ($pistolet->prix === null || abs((float) $pistolet->prix - (float) $ancienPrix) < 0.00001) return;
+        $aujourdhui = now()->toDateString();
+        if (\App\Models\PrixCarburant::prixAu($pistolet->carburant, $aujourdhui) !== null
+            && abs(\App\Models\PrixCarburant::prixAu($pistolet->carburant, $aujourdhui) - (float) $pistolet->prix) < 0.00001) return;
+        \App\Models\PrixCarburant::enregistrer($pistolet->carburant, $pistolet->prix, $aujourdhui, optional(auth()->user())->id, 'Modifie depuis Pistolets');
     }
 }

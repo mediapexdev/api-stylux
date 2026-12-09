@@ -77,6 +77,9 @@ class CaisseController extends Controller
         $data = null;
         $compteurs = $caisse->compteurs()->get();
         foreach ($pistolets as $key => $pistolet) {
+            // Prix en vigueur a la date de la caisse (historique des prix), pas le prix du jour
+            $prixPeriode = \App\Models\PrixCarburant::prixAu($pistolet->carburant, $caisse->date_caisse);
+            if ($prixPeriode !== null) $pistolet->prix = $prixPeriode;
             $data[] = $pistolet;
             // $compteur=$pistolet->compteur()->get();
             if ($compteurs) {

@@ -112,6 +112,7 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::apiResource('venteTpes', VenteTpeController::class);
     Route::apiResource('depenses', DepenseController::class);
     Route::apiResource('compteurs', CompteurController::class);
+    Route::apiResource('prix-carburants', \App\Http\Controllers\PrixCarburantController::class)->except(['show'])->parameters(['prix-carburants' => 'prixCarburant']);
     Route::apiResource('tablubs', TablubController::class);
     Route::apiResource('tabaccs', TabaccController::class);
     Route::apiResource('tabinventaires', TabinventaireController::class);

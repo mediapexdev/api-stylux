@@ -35,7 +35,10 @@ class CompteurController extends Controller
      */
     public function store(Request $request)
     {
-        return Compteur::create($request->all());
+        $donnees = $request->all();
+        $prix = $this->prixPeriode($donnees['caisse_id'] ?? null, $donnees['pistolet_id'] ?? null);
+        if ($prix !== null) $donnees['prix'] = $prix;
+        return Compteur::create($donnees);
     }
 
     /**
@@ -69,7 +72,15 @@ class CompteurController extends Controller
      */
     public function update(Request $request, Compteur $compteur)
     {
-         $compteur->update($request->all());
+         $donnees = $request->except(['id', 'created_at', 'updated_at', 'deleted_at', 'pistolet']);
+         $caisse = \App\Models\Caisse::find($compteur->caisse_id);
+         if ($caisse && $caisse->approuve) {
+             unset($donnees['prix']); // caisse approuvee : prix fige
+         } else {
+             $prix = $this->prixPeriode($compteur->caisse_id, $compteur->pistolet_id);
+             if ($prix !== null) $donnees['prix'] = $prix;
+         }
+         $compteur->update($donnees);
          return 1;
     }
 
@@ -83,5 +94,14 @@ class CompteurController extends Controller
     {
         $compteur->delete();
         return 1;
+    }
+
+    // Prix en vigueur a la date de la caisse (null si pas d'historique)
+    private function prixPeriode($caisseId, $pistoletId)
+    {
+        $caisse = $caisseId ? \App\Models\Caisse::find($caisseId) : null;
+        $pistolet = $pistoletId ? \App\Models\Pistolet::find($pistoletId) : null;
+        if (!$caisse || !$pistolet) return null;
+        return \App\Models\PrixCarburant::prixAu($pistolet->carburant, $caisse->date_caisse);
     }
 }
