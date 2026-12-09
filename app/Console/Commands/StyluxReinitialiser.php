@@ -10,6 +10,7 @@ class StyluxReinitialiser extends Command
 {
     protected $signature = 'stylux:reinitialiser
         {--garder-sauvegarde : Conserver le fichier de sauvegarde des index après restauration}
+        {--finance-historique : Effacer aussi les commandes Finance importées du tableau de trésorerie (juin 2025 - avril 2026)}
         {--force : Ne pas demander de confirmation}';
 
     protected $description = "Remise à zéro avant le lancement : efface toute l'activité (caisses, synthèses, bons, fiches...) et garde le paramétrage";
@@ -17,7 +18,8 @@ class StyluxReinitialiser extends Command
     public function handle()
     {
         $this->error('ATTENTION : toutes les données d\'activité vont être définitivement effacées.');
-        $this->line('Conservés : utilisateurs, îlots, pompes, pistolets, cuves, clients, produits et lubrifiants.');
+        $this->line('Conservés : utilisateurs, îlots, pompes, pistolets, cuves, clients, produits, lubrifiants, salariés et paramètres (Finance, Paie).');
+        $this->line($this->option('finance-historique') ? 'Finance : toutes les commandes, historique compris, seront effacées.' : 'Finance : les commandes sont effacées, l\'historique importé du tableau de trésorerie est gardé.');
         $this->line('Base de données : ' . DB::connection()->getDatabaseName());
         $this->line('Conseil : faites une sauvegarde de la base avant (phpMyAdmin > Exporter).');
         if (!$this->option('force')) {
@@ -29,7 +31,7 @@ class StyluxReinitialiser extends Command
 
         DB::beginTransaction();
         try {
-            $r = StyluxDemo::reinitialiser(storage_path('app'), $this->option('garder-sauvegarde'));
+            $r = StyluxDemo::reinitialiser(storage_path('app'), $this->option('garder-sauvegarde'), $this->option('finance-historique'));
             DB::commit();
         } catch (\Throwable $e) {
             DB::rollBack();

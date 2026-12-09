@@ -25,6 +25,7 @@ class StyluxDemo
         'magasins', 'inventaires', 'tabinventaires', 'entre_m_s', 'sortie_m_s', 'entree_magasins',
         'journees', 'fiche_chef_pistes', 'factures', 'demande_modifications',
         'lub_mouvements', 'lub_inventaires', 'lub_inventaire_lignes',
+        'paie_bulletins',
     ];
 
     /** Clients crédit Stylux (liste du gérant, septembre 2026) */
@@ -631,9 +632,28 @@ class StyluxDemo
      *
      * @return array [tables vidées => nb lignes, restauration => bool]
      */
-    public static function reinitialiser($dossierSauvegarde, $garderSauvegarde = false)
+    public static function reinitialiser($dossierSauvegarde, $garderSauvegarde = false, $financeHistorique = false)
     {
         $videes = [];
+        $schema = DB::getSchemaBuilder();
+        // Lignes créées par demo:generer hors des tables d'activité (clients et salariés de démo)
+        if ($schema->hasTable('demo_lignes')) {
+            foreach (DB::table('demo_lignes')->whereIn('table_name', ['clients', 'paie_employes'])->get() as $l) {
+                if (DB::table($l->table_name)->where('id', $l->row_id)->delete()) {
+                    $videes[$l->table_name . ' (démo)'] = ($videes[$l->table_name . ' (démo)'] ?? 0) + 1;
+                }
+            }
+        }
+        // Finance : commandes effacées, l'historique importé du tableau de trésorerie est gardé sauf demande
+        if ($schema->hasTable('fin_commandes')) {
+            $q = DB::table('fin_commandes');
+            if (!$financeHistorique) {
+                $q->where(function ($w) {
+                    $w->whereNull('source')->orWhere('source', '<>', 'import');
+                });
+            }
+            $videes['fin_commandes'] = $q->delete();
+        }
         foreach (self::TABLES_ACTIVITE as $t) {
             if (!DB::getSchemaBuilder()->hasTable($t)) {
                 continue;
@@ -655,6 +675,9 @@ class StyluxDemo
             if (!$garderSauvegarde) {
                 @unlink($fichier);
             }
+        }
+        if ($schema->hasTable('demo_lignes')) {
+            $schema->drop('demo_lignes');
         }
         return ['tables' => $videes, 'restauration' => $restaure];
     }

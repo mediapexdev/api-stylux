@@ -12,7 +12,7 @@ use Illuminate\Support\Facades\Schema;
 // plafond bancaire, échéances et solde des avoirs TPE. Remplace le "Tableau de trésorerie" Excel.
 class FinanceController extends Controller
 {
-    const CODES = ['AB', 'ZL', 'DR', 'ZH', 'DG', 'DZ'];
+    const CODES = ['AB', 'ZL', 'DR', 'ZH', 'DG', 'DZ', 'DA'];
 
     // Article 19 du contrat 2026 : commissions sur les paiements électroniques de carburant
     const COMMISSIONS = ['wave' => 0.0015, 'orange_money' => 0.00175, 'carte' => 0];
