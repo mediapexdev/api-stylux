@@ -73,7 +73,7 @@ class CaisseController extends Controller
     {
         $caisse = Caisse::find($id);
         //$pompi
-        $pistolets = $caisse->pompe->pistolets()->get();
+        $pistolets = $caisse->pompe->pistolets()->orderByRaw('CAST(numero AS UNSIGNED)')->orderBy('id')->get();
         $data = null;
         $compteurs = $caisse->compteurs()->get();
         foreach ($pistolets as $key => $pistolet) {
