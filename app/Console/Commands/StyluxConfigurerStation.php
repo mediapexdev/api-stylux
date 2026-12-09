@@ -112,11 +112,27 @@ class StyluxConfigurerStation extends Command
                 $this->line("Pistolet #{$x->id} ({$x->nom}) " . ($aServi ? 'détaché (a des fiches)' : 'supprimé'));
             }
 
-            // Pompes en trop : supprimées si aucune caisse, sinon signalées
+            // Pompes en trop : leurs caisses VIDES (aucun index, carte, bon, dépense ni montant) sont supprimées,
+            // puis la pompe est supprimée si plus aucune caisse ne s'y rattache.
             foreach (DB::table('pompes')->whereNull('deleted_at')->whereNotIn('id', $pompesGardees)->get() as $x) {
-                $aServi = DB::table('caisses')->where('pompe_id', $x->id)->whereNull('deleted_at')->exists();
-                if ($aServi) {
-                    $this->warn("Pompe {$x->numero} (#{$x->id}) a des caisses : gardée. Lancez d'abord stylux:reinitialiser si ce sont des données d'essai.");
+                $restantes = 0;
+                foreach (DB::table('caisses')->where('pompe_id', $x->id)->whereNull('deleted_at')->get() as $c) {
+                    $vide = (float) $c->coffre == 0 && (float) $c->netVer == 0;
+                    foreach (['compteurs', 'vente_tpes', 'bon_clients', 'depenses'] as $t) {
+                        if ($vide && \Illuminate\Support\Facades\Schema::hasTable($t)
+                            && DB::table($t)->where('caisse_id', $c->id)->when(\Illuminate\Support\Facades\Schema::hasColumn($t, 'deleted_at'), function ($q) { $q->whereNull('deleted_at'); })->exists()) {
+                            $vide = false;
+                        }
+                    }
+                    if ($vide) {
+                        if (!$simuler) DB::table('caisses')->where('id', $c->id)->update(['deleted_at' => $now]);
+                        $this->line("Caisse vide du {$c->date_caisse} sur la pompe {$x->numero} supprimée");
+                    } else {
+                        $restantes++;
+                    }
+                }
+                if ($restantes) {
+                    $this->warn("Pompe {$x->numero} (#{$x->id}) a des caisses avec des saisies : gardée. Lancez d'abord stylux:reinitialiser si ce sont des données d'essai.");
                 } else {
                     if (!$simuler) DB::table('pompes')->where('id', $x->id)->update(['deleted_at' => $now]);
                     $this->line("Pompe {$x->numero} (#{$x->id}) supprimée");

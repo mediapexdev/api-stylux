@@ -35,7 +35,7 @@ class CompteurController extends Controller
      */
     public function store(Request $request)
     {
-        $donnees = $request->all();
+        $donnees = self::nettoyer($request->all());
         $prix = $this->prixPeriode($donnees['caisse_id'] ?? null, $donnees['pistolet_id'] ?? null);
         if ($prix !== null) $donnees['prix'] = $prix;
         return Compteur::create($donnees);
@@ -72,7 +72,7 @@ class CompteurController extends Controller
      */
     public function update(Request $request, Compteur $compteur)
     {
-         $donnees = $request->except(['id', 'created_at', 'updated_at', 'deleted_at', 'pistolet']);
+         $donnees = self::nettoyer($request->except(['id', 'created_at', 'updated_at', 'deleted_at', 'pistolet']));
          $caisse = \App\Models\Caisse::find($compteur->caisse_id);
          if ($caisse && $caisse->approuve) {
              unset($donnees['prix']); // caisse approuvee : prix fige
@@ -103,5 +103,14 @@ class CompteurController extends Controller
         $pistolet = $pistoletId ? \App\Models\Pistolet::find($pistoletId) : null;
         if (!$caisse || !$pistolet) return null;
         return \App\Models\PrixCarburant::prixAu($pistolet->carburant, $caisse->date_caisse);
+    }
+
+    // Index non relevé envoyé vide : NULL (la base en mode strict refuse '' dans une colonne numérique)
+    private static function nettoyer(array $d)
+    {
+        foreach (['indexOuvE', 'indexOuvM', 'indexFerE', 'indexFerM', 'prix'] as $k) {
+            if (array_key_exists($k, $d) && ($d[$k] === '' || $d[$k] === 'null')) $d[$k] = null;
+        }
+        return $d;
     }
 }
