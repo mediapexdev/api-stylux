@@ -238,7 +238,7 @@ class SyntheseController extends Controller
 
     /**
      * Controle des stocks carburant d'une journee, par produit :
-     * stock theorique = stock 07h00 + receptions + remises en cuve - sorties aux index (electroniques)
+     * stock theorique = stock 07h00 + receptions + remises en cuve - sorties aux index (mecaniques)
      * stock reel = stock 07h00 saisi le lendemain ; tolerance = 5 pour 1000 des sorties (contrat Vivo)
      */
     public function controleStocks($date)
@@ -287,8 +287,8 @@ class SyntheseController extends Controller
         $caisses = Caisse::where('date_caisse', $date)->pluck('id');
         $nbCaisses = $caisses->count();
         foreach (Compteur::with('pistolet')->whereIn('caisse_id', $caisses)->get() as $c) {
-            $sortie = (float) $c->indexFerE - (float) $c->indexOuvE;
-            if ($c->indexFerE !== null && $sortie > 0 && $c->pistolet) {
+            $sortie = $c->litres();
+            if ($c->estFerme() && $sortie > 0 && $c->pistolet) {
                 $lignes[$produit($c->pistolet->carburant)]['sorties'] += $sortie;
             }
         }

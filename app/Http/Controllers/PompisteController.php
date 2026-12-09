@@ -55,7 +55,7 @@ class PompisteController extends Controller
                     foreach ($caisse->compteurs as $compteur) {
 
                         if ($compteur->pistolet) {
-                            $sortie = $compteur->indexFerE - $compteur->indexOuvE;
+                            $sortie = $compteur->litres();
                             $total +=  $sortie * $compteur->prix;
                         }
                     }
@@ -74,11 +74,11 @@ class PompisteController extends Controller
                 foreach ($caisse->compteurs as $compteur) {
 
                     if ($compteur->pistolet->carburant == "gasoil") {
-                        $sortie = $compteur->indexFerE - $compteur->indexOuvE;
+                        $sortie = $compteur->litres();
                         $totalGaz +=  $sortie;
                     }
                     if ($compteur->pistolet->carburant == "super") {
-                        $sortie = $compteur->indexFerE - $compteur->indexOuvE;
+                        $sortie = $compteur->litres();
                         $totalSup +=  $sortie;
                     }
                 }

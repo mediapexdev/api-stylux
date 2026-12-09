@@ -197,8 +197,8 @@ class CaisseController extends Controller
         foreach ($caisses as $caisse) {
             $ventes = 0;
             foreach (Compteur::where('caisse_id', $caisse->id)->get() as $c) {
-                $sortie = (float) $c->indexFerE - (float) $c->indexOuvE;
-                if ($c->indexFerE !== null && $sortie > 0) {
+                $sortie = $c->litres();
+                if ($c->estFerme() && $sortie > 0) {
                     $ventes += $sortie * (float) $c->prix;
                 }
             }
@@ -428,11 +428,11 @@ class CaisseController extends Controller
                 foreach ($caisse->compteurs as $compteur) {
 
                     if ($compteur->pistolet->carburant == "gasoil") {
-                        $sortie = $compteur->indexFerE - $compteur->indexOuvE;
+                        $sortie = $compteur->litres();
                         $totalGaz +=  $sortie;
                     }
                     if ($compteur->pistolet->carburant == "super") {
-                        $sortie = $compteur->indexFerE - $compteur->indexOuvE;
+                        $sortie = $compteur->litres();
                         $totalSup +=  $sortie;
                     }
                 }
@@ -519,7 +519,7 @@ class CaisseController extends Controller
         foreach ($caisses as $key => $caisse) {
             // Un seul passage par compteur (l'ancienne boucle sur les pistolets de la pompe doublait les totaux)
             foreach ($caisse->compteurs as $compteur) {
-                $sortie = $compteur->indexFerE - $compteur->indexOuvE;
+                $sortie = $compteur->litres();
                 $carburant = strtolower(optional($compteur->pistolet)->carburant ?? '');
                 if ($carburant == "gasoil") {
                     $totalGazJ += $sortie;
@@ -553,7 +553,7 @@ class CaisseController extends Controller
                 if ($madate->month === Carbon::now()->month && $madate->year === Carbon::now()->year) {
                     foreach ($caisse->compteurs as $compteur) {
 
-                        $sortie = $compteur->indexFerE - $compteur->indexOuvE;
+                        $sortie = $compteur->litres();
                         $total +=  $sortie;
                     }
                 }
@@ -593,11 +593,11 @@ class CaisseController extends Controller
                 foreach ($caisse->compteurs as $compteur) {
 
                     if ($compteur->pistolet->carburant == "gasoil") {
-                        $sortie = $compteur->indexFerE - $compteur->indexOuvE;
+                        $sortie = $compteur->litres();
                         $totalGaz +=  $sortie;
                     }
                     if ($compteur->pistolet->carburant == "super") {
-                        $sortie = $compteur->indexFerE - $compteur->indexOuvE;
+                        $sortie = $compteur->litres();
                         $totalSup +=  $sortie;
                     }
                 }
