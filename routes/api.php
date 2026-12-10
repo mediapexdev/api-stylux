@@ -202,6 +202,8 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::get('approuver_synthese/{id}', [SyntheseController::class, 'approuver']);
     Route::get('controle-stocks/{date}', [SyntheseController::class, 'controleStocks']);
     Route::get('synthese-fiche/{date}', [SyntheseController::class, 'ficheJour']);
+    Route::post('synthese-reglements-carte', [SyntheseController::class, 'ajouterReglementCarte']);
+    Route::delete('synthese-reglements-carte/{id}', [SyntheseController::class, 'supprimerReglementCarte']);
 
 
     Route::apiResource('syntheses', SyntheseController::class);

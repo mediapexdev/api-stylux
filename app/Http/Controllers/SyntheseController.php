@@ -406,6 +406,13 @@ class SyntheseController extends Controller
             }
         }
 
+        // Règlements par carte saisis directement sur la fiche
+        if (\Illuminate\Support\Facades\Schema::hasTable('synthese_reglements_carte')) {
+            foreach (DB::table('synthese_reglements_carte')->where('date', $date)->orderBy('id')->get() as $r) {
+                $parCarte[] = ['id' => $r->id, 'client' => $r->client_nom, 'type' => 'tpe', 'montant' => $n($r->montant), 'reference' => $r->reference, 'saisie' => true];
+            }
+        }
+
         $especesJour = $coffre + $netVer + array_sum($recettes) + $especes;
         return [
             'date' => $date,
@@ -421,5 +428,37 @@ class SyntheseController extends Controller
                 'reglements_especes' => $n($especes), 'especes' => $n($especesJour), 'cheque' => $n($cheques),
             ],
         ];
+    }
+
+    private function exigerChefOuGerant(Request $request)
+    {
+        if (!in_array((int) optional($request->user())->role_id, [2, 3, 4], true)) {
+            abort(403, "Réservé au chef de piste, au gérant et à l'admin.");
+        }
+    }
+
+    public function ajouterReglementCarte(Request $request)
+    {
+        $this->exigerChefOuGerant($request);
+        $d = $request->validate([
+            'date' => 'required|date', 'client_id' => 'nullable|integer', 'client_nom' => 'nullable|string|max:255',
+            'montant' => 'required|numeric|min:1', 'reference' => 'nullable|string|max:60',
+        ]);
+        $nom = trim((string) ($d['client_nom'] ?? ''));
+        if (!empty($d['client_id'])) $nom = optional(Client::find($d['client_id']))->nom ?: $nom;
+        if ($nom === '') return response()->json(['message' => 'Indiquez le client.'], 422);
+        $id = DB::table('synthese_reglements_carte')->insertGetId([
+            'date' => substr($d['date'], 0, 10), 'client_id' => $d['client_id'] ?? null, 'client_nom' => $nom,
+            'montant' => $d['montant'], 'reference' => $d['reference'] ?? null, 'user_id' => optional($request->user())->id,
+            'created_at' => now(), 'updated_at' => now(),
+        ]);
+        return response()->json(['id' => $id], 201);
+    }
+
+    public function supprimerReglementCarte(Request $request, $id)
+    {
+        $this->exigerChefOuGerant($request);
+        DB::table('synthese_reglements_carte')->where('id', $id)->delete();
+        return ['ok' => true];
     }
 }
