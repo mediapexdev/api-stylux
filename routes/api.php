@@ -146,6 +146,8 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::post('lub/inventaires/{id}/valider', [LubStockController::class, 'validerInventaire']);
     Route::delete('lub/inventaires/{id}', [LubStockController::class, 'supprimerInventaire']);
     Route::get('lub/rapport', [LubStockController::class, 'rapport']);
+    Route::get('lub/fiche', [LubStockController::class, 'fiche']);
+    Route::put('lub/fiche', [LubStockController::class, 'enregistrerFiche']);
 
     // Module finance (commandes carburants et lubrifiants, plafond, échéances, avoirs TPE)
     Route::get('fin/tableau', [FinanceController::class, 'tableau']);
