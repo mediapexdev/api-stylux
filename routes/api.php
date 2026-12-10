@@ -201,6 +201,7 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::get('approuver_stock/{id}', [TabinventaireController::class, 'approuver_stock']);
     Route::get('approuver_synthese/{id}', [SyntheseController::class, 'approuver']);
     Route::get('controle-stocks/{date}', [SyntheseController::class, 'controleStocks']);
+    Route::get('synthese-fiche/{date}', [SyntheseController::class, 'ficheJour']);
 
 
     Route::apiResource('syntheses', SyntheseController::class);

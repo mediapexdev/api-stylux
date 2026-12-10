@@ -13,6 +13,7 @@ use App\Models\Reservoir;
 use App\Models\RemiseCuve;
 use App\Models\Encaissement;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 
 class SyntheseController extends Controller
@@ -316,6 +317,109 @@ class SyntheseController extends Controller
             'stock_saisi' => $ouv['super'] !== null || $ouv['gasoil'] !== null,
             'stock_lendemain_saisi' => $fer['super'] !== null || $fer['gasoil'] !== null,
             'produits' => array_values($lignes),
+        ];
+    }
+
+    /**
+     * Fiche "SYNTHESE ACTIVITES - SHELL POINT D'EAU" (format papier) pour une journée :
+     * stocks 07h00 et réceptions par cuve, index de fermeture par îlot, recettes, TPE / Wave / OM par pompe,
+     * règlements clients, dépenses et versement du jour.
+     */
+    public function ficheJour($date)
+    {
+        $date = substr($date, 0, 10);
+        $synthese = Synthese::where('date', $date)->first();
+        $n = function ($v) { return round((float) $v, 2); };
+
+        // Cuves
+        $cuves = Reservoir::orderByRaw('CAST(numero AS UNSIGNED)')->get()->map(function ($r) use ($synthese, $n) {
+            $stock = $synthese ? Stock::where('synthese_id', $synthese->id)->where('reservoir_id', $r->id)->sum('capacite') : 0;
+            $rec = $synthese ? Reception::where('synthese_id', $synthese->id)->where('reservoir_id', $r->id)->sum('capacite') : 0;
+            return ['id' => $r->id, 'numero' => $r->numero, 'carburant' => strtolower(trim($r->carburant)), 'stock' => $n($stock), 'reception' => $n($rec)];
+        })->values();
+
+        // Caisses du jour
+        $caisses = Caisse::with(['pompe.pistolets', 'user:id,name', 'venteTpes', 'depenses', 'bonClients', 'compteurs'])
+            ->where('date_caisse', $date)->get();
+
+        // Index de fermeture par îlot
+        $ilots = [];
+        foreach ($caisses as $c) {
+            if (!$c->pompe) continue;
+            $ilotNum = optional(\App\Models\Ilot::find($c->pompe->ilot_id))->numero ?? $c->pompe->numero;
+            $pist = $c->pompe->pistolets->sortBy(function ($p) { return (int) $p->numero; })->values();
+            foreach ($pist as $p) {
+                $cp = $c->compteurs->firstWhere('pistolet_id', $p->id);
+                $ilots[$ilotNum][] = [
+                    'nom' => $p->nom, 'carburant' => strtolower(trim($p->carburant)),
+                    'indexE' => $cp ? $cp->indexFerE : null, 'indexM' => $cp ? $cp->indexFerM : null,
+                ];
+            }
+        }
+        ksort($ilots);
+
+        // Paiements électroniques par pompe
+        $pompes = [];
+        $depenses = [];
+        $coffre = 0; $netVer = 0;
+        foreach ($caisses->sortBy(function ($c) { return (int) optional($c->pompe)->numero; }) as $c) {
+            $num = optional($c->pompe)->numero ?? '?';
+            $mode = function ($m) use ($c) {
+                return $c->venteTpes->filter(function ($v) use ($m) { return in_array($v->mode ?: 'carte', (array) $m, true); })->sum('montant');
+            };
+            $pompes[] = [
+                'numero' => $num, 'pompiste' => optional($c->user)->name,
+                'tpe' => $n($mode(['carte', 'carte_shell'])), 'wave' => $n($mode('wave')), 'om' => $n($mode('orange_money')),
+                'coffre' => $n($c->coffre), 'net_verse' => $n($c->netVer),
+            ];
+            $coffre += (float) $c->coffre;
+            $netVer += (float) $c->netVer;
+            foreach ($c->depenses as $d) {
+                $depenses[] = ['justification' => $d->justificatif, 'montant' => $n($d->montant), 'pompe' => $num];
+            }
+        }
+
+        // Recettes
+        $rec = \App\Models\Recette::where('date_recette', $date)->get();
+        $lubModule = \Illuminate\Support\Facades\Schema::hasTable('lub_mouvements')
+            ? -(float) DB::table('lub_mouvements')->where('date', $date)->where('type', 'vente')->sum(DB::raw('quantite * prix_unitaire')) : 0;
+        $lavages = \Illuminate\Support\Facades\Schema::hasTable('lavages')
+            ? (float) DB::table('lavages')->where('date_lavage', $date)->sum(DB::raw('COALESCE(carosserie,0)+COALESCE(moteur,0)+COALESCE(graissage,0)+COALESCE(pulv,0)+COALESCE(complet,0)')) : 0;
+        $recettes = [
+            'lavage' => $n($rec->sum('totallav') ?: $lavages),
+            'lubrifiants' => $n($lubModule ?: $rec->sum('totallub')),
+            'accessoires' => $n($rec->sum('totalacc')),
+            'futs' => $n($rec->sum('totalfut')),
+        ];
+
+        // Règlements clients (encaissements de la synthèse du jour)
+        $parCarte = []; $autres = []; $especes = 0; $cheques = 0;
+        if ($synthese) {
+            $encs = Encaissement::with('client:id,nom')->where('synthese_id', $synthese->id)->get();
+            foreach ($encs->groupBy(function ($e) { return $e->client_id . '|' . $e->type; }) as $groupe) {
+                $e = $groupe->first();
+                $montant = $groupe->sum(function ($x) { return (float) optional($x->bon)->montant; });
+                $ligne = ['client' => optional($e->client)->nom, 'type' => $e->type, 'montant' => $n($montant)];
+                if ($e->type === 'tpe') $parCarte[] = $ligne; else $autres[] = $ligne;
+                if ($e->type === 'espece') $especes += $montant;
+                if ($e->type === 'cheque') $cheques += $montant;
+            }
+        }
+
+        $especesJour = $coffre + $netVer + array_sum($recettes) + $especes;
+        return [
+            'date' => $date,
+            'cuves' => $cuves,
+            'ilots' => $ilots,
+            'recettes' => $recettes,
+            'pompes' => $pompes,
+            'reglements_carte' => $parCarte,
+            'reglements_clients' => $autres,
+            'depenses' => $depenses,
+            'versement' => [
+                'coffre' => $n($coffre), 'net_verse' => $n($netVer), 'recettes' => $n(array_sum($recettes)),
+                'reglements_especes' => $n($especes), 'especes' => $n($especesJour), 'cheque' => $n($cheques),
+            ],
         ];
     }
 }
