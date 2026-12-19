@@ -124,6 +124,7 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::get('clients/encaisse', [ClientController::class, 'encaisse']);
     Route::get('clients/{id}/encaissements', [ClientController::class, 'encaissements']);
     Route::get('clients/{id}/bons', [ClientController::class, 'bonclients']);
+    Route::post('clients/{id}/reglement', [ClientController::class, 'reglement']);
     Route::apiResource('clients', ClientController::class);
     Route::post('factures/{id}/annuler', [FactureController::class, 'annuler']);
     Route::apiResource('factures', FactureController::class)->only(['index', 'show', 'store']);
