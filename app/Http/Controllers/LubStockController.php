@@ -102,23 +102,19 @@ class LubStockController extends Controller
     public function stock(Request $request)
     {
         $stocks = $this->stocks();
-        $ilots = $this->stocksIlots();
         $debutMois = Carbon::now()->startOfMonth()->toDateString();
         $ventesMois = LubMouvement::where('type', 'vente')->where('date', '>=', $debutMois)
             ->select('produit_id', DB::raw('-SUM(quantite) as q'), DB::raw('-SUM(quantite * prix_unitaire) as ca'))
             ->groupBy('produit_id')->get()->keyBy('produit_id');
         $dernierInventaire = LubInventaire::where('statut', 'valide')->orderByDesc('date')->orderByDesc('id')->first(['id', 'numero', 'date', 'emplacement']);
 
-        $produits = LubProduit::orderBy('ordre')->get()->map(function ($p) use ($stocks, $ventesMois, $ilots) {
+        $produits = LubProduit::orderBy('ordre')->get()->map(function ($p) use ($stocks, $ventesMois) {
             $m = $stocks[$p->id]['magasin'] ?? 0;
             $pr = $stocks[$p->id]['presentoir'] ?? 0;
             $v = $ventesMois[$p->id] ?? null;
             return $p->toArray() + [
                 'stock_magasin' => $m,
                 'stock_presentoir' => $pr,
-                'stock_ilot1' => $ilots[$p->id][1] ?? 0,
-                'stock_ilot2' => $ilots[$p->id][2] ?? 0,
-                'stock_commun_presentoir' => $ilots[$p->id][0] ?? 0,
                 'stock_total' => round($m + $pr, 3),
                 'ventes_mois' => $v ? round((float) $v->q, 3) : 0,
                 'ca_mois' => $v ? round((float) $v->ca, 2) : 0,
@@ -212,48 +208,60 @@ class LubStockController extends Controller
         return ['supprimes' => $n];
     }
 
-    // ---------------------------------------------------------------- Fiche lubrifiants du pompiste (îlot)
-    // Comme la fiche papier : OUV, ENT (réassort depuis le magasin), FERM (comptage), VENTE = OUV + ENT - FERM.
-    // Produits à stock commun (fûts vrac) : on saisit directement la VENTE (un seul fût pour les deux îlots).
+    // ---------------------------------------------------------------- Fiche lubrifiants du pompiste (poste Jour / Nuit)
+    // Un seul présentoir, deux postes par jour. Comme la fiche papier : OUV, ENT (réassort depuis le magasin),
+    // FERM (comptage), VENTE = OUV + ENT - FERM. La fermeture du poste de jour est l'ouverture du poste de nuit.
+    // (colonne lub_mouvements.ilot = poste : 1 jour, 2 nuit)
 
-    private static function lotFiche($date, $ilot) { return 'FICHE-' . $date . '-I' . (int) $ilot; }
-    private static function lotInit($date, $ilot) { return 'INIT-' . $date . '-I' . (int) $ilot; }
+    const POSTES = [1 => 'Jour', 2 => 'Nuit'];
+    private static function lotFiche($date, $poste) { return 'FICHE-' . $date . '-I' . (int) $poste; }
+    private static function lotInit($date, $poste) { return 'INIT-' . $date . '-I' . (int) $poste; }
 
-    /** Ouverture d'un produit pour l'îlot : tout ce qui précède la date + stocks initiaux du jour même */
-    private function ouvertures($date, $ilot)
+    /** Ouverture du présentoir pour un poste : [produit_id => quantité] */
+    private function ouvertures($date, $poste)
     {
-        $avant = $this->stocksIlots($date, true);
-        $initJour = LubMouvement::where('emplacement', 'presentoir')->where('type', 'initial')->where('date', $date)
-            ->select('produit_id', 'ilot', DB::raw('SUM(quantite) as q'))->groupBy('produit_id', 'ilot')->get();
-        foreach ($initJour as $r) {
-            $avant[$r->produit_id][(int) $r->ilot] = round(($avant[$r->produit_id][(int) $r->ilot] ?? 0) + (float) $r->q, 3);
+        $out = [];
+        $avant = LubMouvement::where('emplacement', 'presentoir')->where('date', '<', $date)
+            ->select('produit_id', DB::raw('SUM(quantite) as q'))->groupBy('produit_id')->get();
+        foreach ($avant as $r) $out[$r->produit_id] = (float) $r->q;
+
+        // mouvements du jour même : stock initial du poste de jour pour le jour ; tout ce qui précède la fiche de nuit pour la nuit
+        $jour = LubMouvement::where('emplacement', 'presentoir')->where('date', $date)->get();
+        foreach ($jour as $m) {
+            if ($poste == 1) {
+                $compte = $m->type === 'initial' && $m->lot !== self::lotInit($date, 2);
+            } else {
+                $compte = $m->lot !== self::lotFiche($date, 2);
+            }
+            if ($compte) $out[$m->produit_id] = ($out[$m->produit_id] ?? 0) + (float) $m->quantite;
         }
-        return $avant;
+        return array_map(function ($v) { return round($v, 3); }, $out);
     }
 
     public function fiche(Request $request)
     {
         $this->exigerGestion($request);
-        $data = $request->validate(['date' => 'required|date', 'ilot' => 'required|in:1,2']);
-        return $this->ficheData(substr($data['date'], 0, 10), (int) $data['ilot']);
+        $data = $request->validate(['date' => 'required|date', 'poste' => 'nullable|in:1,2', 'ilot' => 'nullable|in:1,2']);
+        return $this->ficheData(substr($data['date'], 0, 10), (int) ($data['poste'] ?? $data['ilot'] ?? 1));
     }
 
-    private function ficheData($date, $ilot)
+    private function ficheData($date, $poste)
     {
-        $ouv = $this->ouvertures($date, $ilot);
-        $mvts = LubMouvement::where('lot', self::lotFiche($date, $ilot))->get();
-        $initialise = LubMouvement::where('emplacement', 'presentoir')->where('ilot', $ilot)->where('date', '<=', $date)->exists();
+        $ouv = $this->ouvertures($date, $poste);
+        $mvts = LubMouvement::where('lot', self::lotFiche($date, $poste))->get();
+        $initialise = LubMouvement::where('emplacement', 'presentoir')
+            ->where(function ($q) use ($date, $poste) {
+                $q->where('date', '<', $date);
+                if ($poste == 2) $q->orWhere('date', $date);
+            })->exists();
 
-        $lignes = LubProduit::where('actif', true)->orderBy('ordre')->get()->map(function ($p) use ($ouv, $mvts, $ilot) {
-            $cle = $p->stock_commun ? 0 : $ilot;
+        $lignes = LubProduit::where('actif', true)->orderBy('ordre')->get()->map(function ($p) use ($ouv, $mvts) {
             $m = $mvts->where('produit_id', $p->id);
             $ent = (float) $m->where('type', 'reassort')->where('emplacement', 'presentoir')->sum('quantite');
             $vente = -(float) $m->where('type', 'vente')->sum('quantite');
-            $o = $ouv[$p->id][$cle] ?? 0;
-            $commun = (bool) $p->stock_commun;
-            // stock commun : les ventes de l'autre îlot le même jour réduisent aussi l'ouverture affichée
+            $o = $ouv[$p->id] ?? 0;
             return [
-                'produit_id' => $p->id, 'designation' => $p->designation, 'unite' => $p->unite, 'stock_commun' => $commun,
+                'produit_id' => $p->id, 'designation' => $p->designation, 'unite' => $p->unite,
                 'prix_vente' => (float) $p->prix_vente, 'ouv' => $o, 'ent' => round($ent, 3), 'vente' => round($vente, 3),
                 'ferm' => round($o + $ent - $vente, 3),
             ];
@@ -261,9 +269,10 @@ class LubStockController extends Controller
 
         $premier = $mvts->first();
         return [
-            'date' => $date, 'ilot' => $ilot, 'enregistree' => $mvts->isNotEmpty(), 'initialise' => $initialise,
+            'date' => $date, 'poste' => $poste, 'enregistree' => $mvts->isNotEmpty(), 'initialise' => $initialise,
+            'jour_enregistre' => $poste == 2 ? LubMouvement::where('lot', self::lotFiche($date, 1))->exists() : null,
             'pompiste_id' => optional($premier)->pompiste_id, 'lignes' => $lignes,
-            'stock_initial_saisi' => LubMouvement::where('lot', self::lotInit($date, $ilot))->exists(),
+            'stock_initial_saisi' => LubMouvement::where('lot', self::lotInit($date, $poste))->exists(),
         ];
     }
 
@@ -271,70 +280,84 @@ class LubStockController extends Controller
     {
         $this->exigerGestion($request);
         $data = $request->validate([
-            'date' => 'required|date', 'ilot' => 'required|in:1,2', 'pompiste_id' => 'nullable|integer',
+            'date' => 'required|date', 'poste' => 'nullable|in:1,2', 'ilot' => 'nullable|in:1,2', 'pompiste_id' => 'nullable|integer',
             'stock_initial' => 'boolean',
             'lignes' => 'required|array|min:1',
             'lignes.*.produit_id' => 'required|integer|exists:lub_produits,id',
             'lignes.*.ouv' => 'nullable|numeric|min:0',
             'lignes.*.ent' => 'nullable|numeric|min:0',
             'lignes.*.ferm' => 'nullable|numeric|min:0',
-            'lignes.*.vente' => 'nullable|numeric|min:0',
         ]);
         $date = substr($data['date'], 0, 10);
-        $ilot = (int) $data['ilot'];
+        $poste = (int) ($data['poste'] ?? $data['ilot'] ?? 1);
         $produits = LubProduit::whereIn('id', array_column($data['lignes'], 'produit_id'))->get()->keyBy('id');
         $base = ['date' => $date, 'pompiste_id' => $data['pompiste_id'] ?? null, 'user_id' => optional($request->user())->id,
-            'reference' => "Fiche îlot $ilot"];
+            'reference' => 'Fiche poste ' . self::POSTES[$poste], 'poste' => $poste == 1 ? 'matin' : 'soir'];
 
-        $erreurs = [];
-        DB::transaction(function () use ($data, $date, $ilot, $produits, $base, &$erreurs) {
-            LubMouvement::where('lot', self::lotFiche($date, $ilot))->delete();
-            if (!empty($data['stock_initial'])) {
-                // Première fiche : l'ouverture saisie devient le stock initial du présentoir de l'îlot (ou du stock commun)
-                LubMouvement::where('lot', self::lotInit($date, $ilot))->delete();
-                $ouv = $this->ouvertures($date, $ilot);
-                foreach ($data['lignes'] as $l) {
-                    $p = $produits[$l['produit_id']];
-                    if (!isset($l['ouv']) || $l['ouv'] === null) continue;
-                    $cle = $p->stock_commun ? 0 : $ilot;
-                    $delta = round((float) $l['ouv'] - ($ouv[$p->id][$cle] ?? 0), 3);
-                    if (abs($delta) < 0.0005) continue;
-                    LubMouvement::create($base + ['lot' => self::lotInit($date, $ilot), 'type' => 'initial', 'produit_id' => $p->id,
-                        'emplacement' => 'presentoir', 'ilot' => $p->stock_commun ? null : $ilot, 'quantite' => $delta,
-                        'prix_unitaire' => $p->prix_achat, 'commentaire' => 'Stock initial (fiche îlot ' . $ilot . ')']);
-                }
-            }
-            $ouv = $this->ouvertures($date, $ilot);
-            foreach ($data['lignes'] as $l) {
-                $p = $produits[$l['produit_id']];
-                $cle = $p->stock_commun ? 0 : $ilot;
-                $ilotMvt = $p->stock_commun ? null : $ilot;
-                $ent = round((float) ($l['ent'] ?? 0), 3);
-                $o = $ouv[$p->id][$cle] ?? 0;
-                if ($p->stock_commun) {
-                    $vente = round((float) ($l['vente'] ?? 0), 3);
-                } else {
-                    if (!isset($l['ferm']) || $l['ferm'] === null) continue; // ligne non comptée
-                    $vente = round($o + $ent - (float) $l['ferm'], 3);
-                }
-                if ($vente < -0.0005) {
-                    $erreurs[] = "{$p->designation} : la fermeture dépasse l'ouverture + les entrées";
-                    continue;
-                }
-                $lot = ['lot' => self::lotFiche($date, $ilot)];
-                if ($ent > 0) {
-                    LubMouvement::create($base + $lot + ['type' => 'reassort', 'produit_id' => $p->id, 'emplacement' => 'magasin', 'ilot' => null, 'quantite' => -$ent, 'prix_unitaire' => $p->prix_achat]);
-                    LubMouvement::create($base + $lot + ['type' => 'reassort', 'produit_id' => $p->id, 'emplacement' => 'presentoir', 'ilot' => $ilotMvt, 'quantite' => $ent, 'prix_unitaire' => $p->prix_achat]);
-                }
-                if ($vente > 0.0005) {
-                    LubMouvement::create($base + $lot + ['type' => 'vente', 'produit_id' => $p->id, 'emplacement' => 'presentoir', 'ilot' => $ilotMvt, 'quantite' => -$vente, 'prix_unitaire' => $p->prix_vente]);
-                }
+        // Correction d'une fiche de jour alors que la nuit est déjà saisie : on garde les comptages de la nuit
+        // et on recalcule ses ventes à partir de la nouvelle fermeture du jour
+        $nuit = null;
+        if ($poste == 1 && LubMouvement::where('lot', self::lotFiche($date, 2))->exists()) {
+            $nd = $this->ficheData($date, 2);
+            $nuit = [
+                'base' => ['date' => $date, 'pompiste_id' => $nd['pompiste_id'], 'user_id' => $base['user_id'], 'reference' => 'Fiche poste Nuit', 'poste' => 'soir'],
+                'lignes' => collect($nd['lignes'])->map(function ($l) { return ['produit_id' => $l['produit_id'], 'ent' => $l['ent'], 'ferm' => $l['ferm']]; })->all(),
+            ];
+        }
+
+        DB::transaction(function () use ($data, $date, $poste, $produits, $base, $nuit) {
+            $erreurs = $this->sauverFiche($date, $poste, $data['lignes'], $produits, $base, !empty($data['stock_initial']));
+            if (!$erreurs && $nuit) {
+                $erreursNuit = $this->sauverFiche($date, 2, $nuit['lignes'], LubProduit::all()->keyBy('id'), $nuit['base'], false);
+                if ($erreursNuit) $erreurs = array_map(function ($e) { return "Fiche de nuit : $e"; }, $erreursNuit);
             }
             if ($erreurs) {
                 throw new \Illuminate\Http\Exceptions\HttpResponseException(response()->json(['message' => implode(' ; ', $erreurs)], 422));
             }
         });
-        return $this->ficheData($date, $ilot);
+        return $this->ficheData($date, $poste);
+    }
+
+    /** Enregistre (remplace) la fiche d'un poste ; renvoie la liste des erreurs */
+    private function sauverFiche($date, $poste, array $lignes, $produits, array $base, $stockInitial)
+    {
+        $erreurs = [];
+        LubMouvement::where('lot', self::lotFiche($date, $poste))->delete();
+        if ($stockInitial) {
+            // Première fiche : l'ouverture saisie devient le stock de départ du présentoir
+            LubMouvement::where('lot', self::lotInit($date, $poste))->delete();
+            $ouv = $this->ouvertures($date, $poste);
+            foreach ($lignes as $l) {
+                if (!isset($l['ouv']) || $l['ouv'] === null) continue;
+                $p = $produits[$l['produit_id']];
+                $delta = round((float) $l['ouv'] - ($ouv[$p->id] ?? 0), 3);
+                if (abs($delta) < 0.0005) continue;
+                LubMouvement::create($base + ['lot' => self::lotInit($date, $poste), 'type' => 'initial', 'produit_id' => $p->id,
+                    'emplacement' => 'presentoir', 'ilot' => $poste, 'quantite' => $delta,
+                    'prix_unitaire' => $p->prix_achat, 'commentaire' => 'Stock initial (fiche poste ' . self::POSTES[$poste] . ')']);
+            }
+        }
+        $ouv = $this->ouvertures($date, $poste);
+        $lot = ['lot' => self::lotFiche($date, $poste)];
+        foreach ($lignes as $l) {
+            if (!isset($produits[$l['produit_id']])) continue;
+            $p = $produits[$l['produit_id']];
+            if (!isset($l['ferm']) || $l['ferm'] === null) continue; // ligne non comptée
+            $ent = round((float) ($l['ent'] ?? 0), 3);
+            $vente = round(($ouv[$p->id] ?? 0) + $ent - (float) $l['ferm'], 3);
+            if ($vente < -0.0005) {
+                $erreurs[] = "{$p->designation} : la fermeture dépasse l'ouverture + les entrées";
+                continue;
+            }
+            if ($ent > 0) {
+                LubMouvement::create($base + $lot + ['type' => 'reassort', 'produit_id' => $p->id, 'emplacement' => 'magasin', 'ilot' => null, 'quantite' => -$ent, 'prix_unitaire' => $p->prix_achat]);
+                LubMouvement::create($base + $lot + ['type' => 'reassort', 'produit_id' => $p->id, 'emplacement' => 'presentoir', 'ilot' => $poste, 'quantite' => $ent, 'prix_unitaire' => $p->prix_achat]);
+            }
+            if ($vente > 0.0005) {
+                LubMouvement::create($base + $lot + ['type' => 'vente', 'produit_id' => $p->id, 'emplacement' => 'presentoir', 'ilot' => $poste, 'quantite' => -$vente, 'prix_unitaire' => $p->prix_vente]);
+            }
+        }
+        return $erreurs;
     }
 
     // ---------------------------------------------------------------- Inventaires (contrôle)
