@@ -21,8 +21,8 @@ class LubPostesJourNuit extends Migration
                 DB::table('lub_mouvements')->where('lot', $lot)->delete();
             }
         }
-        DB::table('lub_mouvements')->where('lot', 'like', 'FICHE-%-I1')->update(['reference' => 'Fiche poste Jour']);
-        DB::table('lub_mouvements')->where('lot', 'like', 'FICHE-%-I2')->update(['reference' => 'Fiche poste Nuit']);
+        DB::table('lub_mouvements')->where('lot', 'like', 'FICHE-%-I1')->update(['reference' => 'Fiche poste Matin']);
+        DB::table('lub_mouvements')->where('lot', 'like', 'FICHE-%-I2')->update(['reference' => 'Fiche poste Soir']);
     }
 
     public function down()

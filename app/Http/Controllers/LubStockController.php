@@ -208,12 +208,13 @@ class LubStockController extends Controller
         return ['supprimes' => $n];
     }
 
-    // ---------------------------------------------------------------- Fiche lubrifiants du pompiste (poste Jour / Nuit)
+    // ---------------------------------------------------------------- Fiche lubrifiants du pompiste (poste Matin / Soir)
     // Un seul présentoir, deux postes par jour. Comme la fiche papier : OUV, ENT (réassort depuis le magasin),
-    // FERM (comptage), VENTE = OUV + ENT - FERM. La fermeture du poste de jour est l'ouverture du poste de nuit.
-    // (colonne lub_mouvements.ilot = poste : 1 jour, 2 nuit)
+    // FERM (comptage), VENTE = OUV + ENT - FERM. La fermeture du matin est l'ouverture du soir,
+    // et la fermeture du soir est l'ouverture du matin du lendemain.
+    // (colonne lub_mouvements.ilot = poste : 1 matin 08h-17h, 2 soir 17h-08h)
 
-    const POSTES = [1 => 'Jour', 2 => 'Nuit'];
+    const POSTES = [1 => 'Matin', 2 => 'Soir'];
     private static function lotFiche($date, $poste) { return 'FICHE-' . $date . '-I' . (int) $poste; }
     private static function lotInit($date, $poste) { return 'INIT-' . $date . '-I' . (int) $poste; }
 
@@ -225,7 +226,7 @@ class LubStockController extends Controller
             ->select('produit_id', DB::raw('SUM(quantite) as q'))->groupBy('produit_id')->get();
         foreach ($avant as $r) $out[$r->produit_id] = (float) $r->q;
 
-        // mouvements du jour même : stock initial du poste de jour pour le jour ; tout ce qui précède la fiche de nuit pour la nuit
+        // mouvements du jour même : stock initial du matin pour le matin ; tout ce qui précède la fiche du soir pour le soir
         $jour = LubMouvement::where('emplacement', 'presentoir')->where('date', $date)->get();
         foreach ($jour as $m) {
             if ($poste == 1) {
@@ -294,22 +295,33 @@ class LubStockController extends Controller
         $base = ['date' => $date, 'pompiste_id' => $data['pompiste_id'] ?? null, 'user_id' => optional($request->user())->id,
             'reference' => 'Fiche poste ' . self::POSTES[$poste], 'poste' => $poste == 1 ? 'matin' : 'soir'];
 
-        // Correction d'une fiche de jour alors que la nuit est déjà saisie : on garde les comptages de la nuit
-        // et on recalcule ses ventes à partir de la nouvelle fermeture du jour
-        $nuit = null;
-        if ($poste == 1 && LubMouvement::where('lot', self::lotFiche($date, 2))->exists()) {
-            $nd = $this->ficheData($date, 2);
-            $nuit = [
-                'base' => ['date' => $date, 'pompiste_id' => $nd['pompiste_id'], 'user_id' => $base['user_id'], 'reference' => 'Fiche poste Nuit', 'poste' => 'soir'],
-                'lignes' => collect($nd['lignes'])->map(function ($l) { return ['produit_id' => $l['produit_id'], 'ent' => $l['ent'], 'ferm' => $l['ferm']]; })->all(),
+        // Correction d'une fiche alors que les suivantes sont déjà saisies : on garde leurs comptages (ENT, FERM)
+        // et on recalcule leurs ventes à partir de la nouvelle ouverture (chaîne matin -> soir -> matin du lendemain)
+        $suivantes = [];
+        $lots = LubMouvement::where('lot', 'like', 'FICHE-%')->where('date', '>=', $date)->distinct()->pluck('lot')
+            ->map(function ($lot) { return ['lot' => $lot, 'date' => substr($lot, 6, 10), 'poste' => (int) substr($lot, -1)]; })
+            ->filter(function ($f) use ($date, $poste) { return $f['date'] > $date || ($f['date'] === $date && $f['poste'] > $poste); })
+            ->sortBy(function ($f) { return $f['date'] . $f['poste']; })->values()->take(120);
+        foreach ($lots as $f) {
+            $fd = $this->ficheData($f['date'], $f['poste']);
+            $suivantes[] = [
+                'date' => $f['date'], 'poste' => $f['poste'],
+                'base' => ['date' => $f['date'], 'pompiste_id' => $fd['pompiste_id'], 'user_id' => $base['user_id'],
+                    'reference' => 'Fiche poste ' . self::POSTES[$f['poste']], 'poste' => $f['poste'] == 1 ? 'matin' : 'soir'],
+                'lignes' => collect($fd['lignes'])->map(function ($l) { return ['produit_id' => $l['produit_id'], 'ent' => $l['ent'], 'ferm' => $l['ferm']]; })->all(),
             ];
         }
 
-        DB::transaction(function () use ($data, $date, $poste, $produits, $base, $nuit) {
+        DB::transaction(function () use ($data, $date, $poste, $produits, $base, $suivantes) {
             $erreurs = $this->sauverFiche($date, $poste, $data['lignes'], $produits, $base, !empty($data['stock_initial']));
-            if (!$erreurs && $nuit) {
-                $erreursNuit = $this->sauverFiche($date, 2, $nuit['lignes'], LubProduit::all()->keyBy('id'), $nuit['base'], false);
-                if ($erreursNuit) $erreurs = array_map(function ($e) { return "Fiche de nuit : $e"; }, $erreursNuit);
+            $tous = LubProduit::all()->keyBy('id');
+            foreach ($suivantes as $f) {
+                if ($erreurs) break;
+                $e = $this->sauverFiche($f['date'], $f['poste'], $f['lignes'], $tous, $f['base'], false);
+                if ($e) {
+                    $libelle = self::POSTES[$f['poste']] . ' du ' . Carbon::parse($f['date'])->format('d/m/Y');
+                    $erreurs = array_map(function ($x) use ($libelle) { return "Fiche $libelle : $x"; }, $e);
+                }
             }
             if ($erreurs) {
                 throw new \Illuminate\Http\Exceptions\HttpResponseException(response()->json(['message' => implode(' ; ', $erreurs)], 422));
