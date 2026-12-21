@@ -194,7 +194,7 @@ class ClientController extends Controller
      * Règlement d'un client pour un montant libre (acompte ou paiement global) :
      * imputé sur ses bons non payés, du plus ancien au plus récent.
      * Si le montant s'arrête au milieu d'un bon, le bon est scindé en deux (partie payée + reste dû),
-     * sur la même caisse : les totaux des caisses ne changent pas.
+     * sur la même caisse : les totaux des caisses ne changent pas. Un trop-perçu devient une avance.
      * Réservé au chef de piste, au gérant et à l'admin.
      */
     public function reglement(Request $request, $id)
@@ -212,45 +212,10 @@ class ClientController extends Controller
         if ((int) $synthese->etat === 1) {
             return response()->json(['message' => 'La synthèse de cette journée est déjà approuvée : choisissez une autre date ou demandez une modification.'], 422);
         }
-        $bons = BonClient::where('client_id', $client->id)->where('etat', 0)->whereNull('encaissement_id')
-            ->orderBy('created_at')->orderBy('id')->get();
-        $du = round($bons->sum('montant'), 2);
-        $montant = round((float) $d['montant'], 2);
-        if ($montant > $du + 0.001) {
-            return response()->json(['message' => 'Le montant (' . number_format($montant, 0, ',', ' ') . ' F) dépasse ce que doit le client (' . number_format($du, 0, ',', ' ') . ' F).'], 422);
-        }
-
-        $reste = $montant;
-        $soldes = 0;
-        $partiel = null;
-        \Illuminate\Support\Facades\DB::transaction(function () use ($bons, $client, $synthese, $d, &$reste, &$soldes, &$partiel) {
-            foreach ($bons as $bon) {
-                if ($reste <= 0.001) break;
-                $m = round((float) $bon->montant, 2);
-                if ($m > $reste + 0.001) {
-                    // bon payé en partie : on le scinde, le reste dû devient un nouveau bon
-                    $resteBon = round($m - $reste, 2);
-                    $nouveau = $bon->replicate(['encaissement_id']);
-                    $nouveau->montant = $resteBon;
-                    $nouveau->created_at = $bon->created_at;
-                    $nouveau->save();
-                    $bon->montant = $reste;
-                    $partiel = ['bon_id' => $bon->id, 'paye' => $reste, 'reste' => $resteBon];
-                    $m = $reste;
-                }
-                $enc = Encaissement::create(['client_id' => $client->id, 'synthese_id' => $synthese->id, 'type' => $d['type']]);
-                $bon->encaissement_id = $enc->id;
-                $bon->save();
-                $reste = round($reste - $m, 2);
-                $soldes++;
-            }
+        $res = null;
+        \Illuminate\Support\Facades\DB::transaction(function () use ($client, $d, &$res) {
+            $res = \App\Support\ReglementClient::imputer($client, $d['date'], $d['montant'], $d['type']);
         });
-
-        return [
-            'montant' => $montant,
-            'bons_regles' => $soldes,
-            'bon_partiel' => $partiel,
-            'reste_du' => round($du - $montant, 2),
-        ];
+        return $res;
     }
 }
