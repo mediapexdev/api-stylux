@@ -288,6 +288,10 @@ class LubStockController extends Controller
             'lignes.*.ouv' => 'nullable|numeric|min:0',
             'lignes.*.ent' => 'nullable|numeric|min:0',
             'lignes.*.ferm' => 'nullable|numeric|min:0',
+        ], [
+            'lignes.*.ferm.min' => "Une fermeture (FERM) ne peut pas être négative : si le stock d'ouverture est négatif, activez « Première fiche » et saisissez le stock réel.",
+            'lignes.*.ouv.min' => "Une ouverture (OUV) ne peut pas être négative.",
+            'lignes.*.ent.min' => "Une entrée (ENT) ne peut pas être négative.",
         ]);
         $date = substr($data['date'], 0, 10);
         $poste = (int) ($data['poste'] ?? $data['ilot'] ?? 1);
