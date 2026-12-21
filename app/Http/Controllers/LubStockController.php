@@ -354,7 +354,7 @@ class LubStockController extends Controller
         foreach ($lignes as $l) {
             if (!isset($produits[$l['produit_id']])) continue;
             $p = $produits[$l['produit_id']];
-            if (!isset($l['ferm']) || $l['ferm'] === null) continue; // ligne non comptée
+            $l['ferm'] = $l['ferm'] ?? 0; // case vide = 0
             $ent = round((float) ($l['ent'] ?? 0), 3);
             $vente = round(($ouv[$p->id] ?? 0) + $ent - (float) $l['ferm'], 3);
             if ($vente < -0.0005) {
