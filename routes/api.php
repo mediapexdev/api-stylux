@@ -122,6 +122,7 @@ Route::middleware('auth:sanctum')->group(function () {
 
     Route::get('clients/non-encaisse', [ClientController::class, 'non_encaisse']);
     Route::get('clients/encaisse', [ClientController::class, 'encaisse']);
+    Route::get('clients/encours', [ClientController::class, 'encours']);
     Route::get('clients/{id}/encaissements', [ClientController::class, 'encaissements']);
     Route::get('clients/{id}/bons', [ClientController::class, 'bonclients']);
     Route::post('clients/{id}/reglement', [ClientController::class, 'reglement']);

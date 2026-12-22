@@ -218,4 +218,67 @@ class ClientController extends Controller
         });
         return $res;
     }
+
+    /**
+     * Vue des encours : pour chaque client, ce qui reste dû (bons non encaissés, avances déduites),
+     * ancienneté des bons, prises et règlements du mois, dernier règlement.
+     * Date d'un bon = date de sa caisse (ou date de création pour un bon hors caisse : report, avance).
+     */
+    public function encours(Request $request)
+    {
+        $au = Carbon::parse($request->query('au', Carbon::now()->toDateString()))->toDateString();
+        $debutMois = Carbon::parse($au)->startOfMonth()->toDateString();
+
+        $bons = \Illuminate\Support\Facades\DB::table('bon_clients as b')
+            ->leftJoin('caisses as c', 'c.id', '=', 'b.caisse_id')
+            ->leftJoin('encaissements as e', 'e.id', '=', 'b.encaissement_id')
+            ->leftJoin('syntheses as s', 's.id', '=', 'e.synthese_id')
+            ->whereNull('b.deleted_at')->whereNotNull('b.client_id')->where('b.etat', 0)
+            ->select('b.client_id', 'b.montant', 'b.encaissement_id', 'b.libelle',
+                \Illuminate\Support\Facades\DB::raw('COALESCE(c.date_caisse, DATE(b.created_at)) as jour'),
+                's.date as date_reglement')
+            ->get();
+
+        $parClient = $bons->groupBy('client_id');
+        $clients = Client::orderBy('nom')->get();
+        $ref = Carbon::parse($au);
+        $lignes = $clients->map(function ($cl) use ($parClient, $debutMois, $au, $ref) {
+            $l = $parClient->get($cl->id, collect());
+            $nonPayes = $l->whereNull('encaissement_id');
+            $positifs = $nonPayes->filter(function ($b) { return (float) $b->montant > 0; });
+            $tranche = function ($min, $max) use ($positifs, $ref) {
+                return round($positifs->filter(function ($b) use ($min, $max, $ref) {
+                    $age = Carbon::parse($b->jour)->diffInDays($ref, false);
+                    return $age >= $min && ($max === null || $age <= $max);
+                })->sum('montant'), 2);
+            };
+            $plusAncien = $positifs->min('jour');
+            $regles = $l->whereNotNull('encaissement_id')->whereNotNull('date_reglement');
+            return [
+                'id' => $cl->id,
+                'nom' => $cl->nom,
+                'telephone' => $cl->telephone,
+                'encours' => round($nonPayes->sum('montant'), 2),
+                'avance' => round(-$nonPayes->filter(function ($b) { return (float) $b->montant < 0; })->sum('montant'), 2),
+                'nb_bons' => $positifs->count(),
+                'plus_ancien' => $plusAncien,
+                'age_jours' => $plusAncien ? Carbon::parse($plusAncien)->diffInDays($ref, false) : null,
+                't0_30' => $tranche(-100000, 30),
+                't31_60' => $tranche(31, 60),
+                't61' => $tranche(61, null),
+                'prises_mois' => round($l->filter(function ($b) use ($debutMois, $au) {
+                    return (float) $b->montant > 0 && !$b->libelle && $b->jour >= $debutMois && $b->jour <= $au;
+                })->sum('montant'), 2),
+                // règlements = bons encaissés dans le mois (avances utilisées déduites) + avances créées dans le mois
+                'reglements_mois' => round($regles->filter(function ($b) use ($debutMois, $au) {
+                    return $b->date_reglement >= $debutMois && $b->date_reglement <= $au;
+                })->sum('montant') - $l->filter(function ($b) use ($debutMois, $au) {
+                    return (float) $b->montant < 0 && strpos((string) $b->libelle, 'Avance') === 0 && $b->jour >= $debutMois && $b->jour <= $au;
+                })->sum('montant'), 2),
+                'dernier_reglement' => $regles->max('date_reglement'),
+            ];
+        })->values();
+
+        return ['au' => $au, 'debut_mois' => $debutMois, 'clients' => $lignes];
+    }
 }
