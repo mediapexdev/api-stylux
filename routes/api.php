@@ -107,6 +107,8 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::apiResource('pompes', PompeController::class);
     Route::apiResource('pistolets', PistoletController::class);
     Route::apiResource('reservoirs', ReservoirController::class);
+    Route::post('journees/deplacer', [CaisseController::class, 'deplacerJournee']);
+    Route::delete('journees/{date}', [CaisseController::class, 'supprimerJournee']);
     Route::apiResource('caisses', CaisseController::class);
     Route::apiResource('bonClients', BonClientController::class);
     Route::apiResource('venteTpes', VenteTpeController::class);

@@ -612,4 +612,78 @@ class CaisseController extends Controller
     {
         return Caisse::orderBy('date_caisse', 'DESC')->first();
     }
+
+    private function exigerChefOuGerant(Request $request)
+    {
+        if (!in_array((int) optional($request->user())->role_id, [2, 3, 4], true)) {
+            abort(403, "Réservé au chef de piste, au gérant et à l'admin.");
+        }
+    }
+
+    /** Déplace toutes les caisses d'une journée (et sa synthèse) vers une autre date : erreur de date à la création */
+    public function deplacerJournee(Request $request)
+    {
+        $this->exigerChefOuGerant($request);
+        $d = $request->validate(['de' => 'required|date', 'vers' => 'required|date|different:de']);
+        $de = substr($d['de'], 0, 10);
+        $vers = substr($d['vers'], 0, 10);
+        $caisses = Caisse::where('date_caisse', $de)->get();
+        if ($caisses->isEmpty()) return response()->json(['message' => "Aucune caisse le $de."], 422);
+        if ($caisses->where('approuve', true)->count()) {
+            return response()->json(['message' => 'Une caisse de cette journée est approuvée : désapprouvez-la avant de changer la date.'], 422);
+        }
+        $occupees = Caisse::where('date_caisse', $vers)->whereIn('pompe_id', $caisses->pluck('pompe_id'))->count();
+        if ($occupees) {
+            return response()->json(['message' => 'Il existe déjà des caisses pour ces pompes le ' . Carbon::parse($vers)->format('d/m/Y') . '.'], 422);
+        }
+        DB::transaction(function () use ($caisses, $de, $vers) {
+            foreach ($caisses as $c) { $c->date_caisse = $vers; $c->save(); }
+            $synth = \App\Models\Synthese::where('date', $de)->first();
+            if ($synth && !\App\Models\Synthese::where('date', $vers)->exists() && (int) $synth->etat !== 1) {
+                $synth->date = $vers;
+                $synth->save();
+            }
+        });
+        return ['deplacees' => $caisses->count(), 'vers' => $vers];
+    }
+
+    /**
+     * Supprime toutes les caisses d'une journée créée par erreur, avec leurs index, cartes, bons et dépenses.
+     * Refusé si une caisse est approuvée ou si un bon client a déjà été encaissé.
+     * Les index des pistolets reviennent à l'ouverture des caisses supprimées.
+     */
+    public function supprimerJournee(Request $request, $date)
+    {
+        $this->exigerChefOuGerant($request);
+        $date = substr($date, 0, 10);
+        $caisses = Caisse::with('compteurs')->where('date_caisse', $date)->get();
+        if ($caisses->isEmpty()) return response()->json(['message' => 'Aucune caisse ce jour-là.'], 422);
+        if ($caisses->where('approuve', true)->count()) {
+            return response()->json(['message' => 'Une caisse de cette journée est approuvée : désapprouvez-la avant de la supprimer.'], 422);
+        }
+        $ids = $caisses->pluck('id');
+        if (\App\Models\BonClient::whereIn('caisse_id', $ids)->whereNotNull('encaissement_id')->exists()) {
+            return response()->json(['message' => 'Un bon client de cette journée a déjà été encaissé : annulez d\'abord l\'encaissement.'], 422);
+        }
+        DB::transaction(function () use ($caisses, $ids) {
+            foreach ($caisses as $c) {
+                foreach ($c->compteurs as $cp) {
+                    $p = \App\Models\Pistolet::find($cp->pistolet_id);
+                    // le pistolet revient à l'ouverture de la caisse supprimée si son index actuel vient de cette caisse
+                    if ($p) {
+                        $maj = [];
+                        if ($cp->indexFerE !== null && abs((float) $p->indexE - (float) $cp->indexFerE) < 0.001) $maj['indexE'] = $cp->indexOuvE;
+                        if ($cp->indexFerM !== null && abs((float) $p->indexM - (float) $cp->indexFerM) < 0.001) $maj['indexM'] = $cp->indexOuvM;
+                        if ($maj) DB::table('pistolets')->where('id', $p->id)->update($maj);
+                    }
+                }
+            }
+            \App\Models\Compteur::whereIn('caisse_id', $ids)->delete();
+            \App\Models\VenteTpe::whereIn('caisse_id', $ids)->delete();
+            \App\Models\Depense::whereIn('caisse_id', $ids)->delete();
+            \App\Models\BonClient::whereIn('caisse_id', $ids)->delete();
+            Caisse::whereIn('id', $ids)->delete();
+        });
+        return ['supprimees' => $caisses->count()];
+    }
 }
